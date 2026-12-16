@@ -57,6 +57,27 @@
           </label>
 
           <button id="refresh-btn" type="button">Search</button>
+
+          <details id="bell-picker" class="bell">
+            <summary id="bell-button" class="bell-button loading" title="Loading review requests…">
+              <svg class="bell-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7a4 4 0 0 1 8 0c0 3 1.2 4.3 1.5 4.6H2.5C2.8 11.3 4 10 4 7z" />
+                <path d="M6.5 13.6a1.6 1.6 0 0 0 3 0" />
+              </svg>
+              <span id="bell-count" class="bell-count" hidden></span>
+              <span class="bell-spinner" aria-hidden="true"></span>
+              <span class="bell-error-dot" aria-hidden="true">!</span>
+            </summary>
+            <div class="bell-panel">
+              <div class="bell-panel-header">
+                <span class="bell-panel-title">Review requests</span>
+                <span class="bell-panel-hint">For you or your teams, not from people in your grid</span>
+              </div>
+              <div id="bell-list" class="bell-list">
+                <p class="status bell-empty">Loading…</p>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </header>

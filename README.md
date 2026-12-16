@@ -16,7 +16,9 @@ Then open .env and set: `GITHUB_TOKEN=ghp_xxxxxxxxxxxx`
 
 ## Run the project=
 
-Setup : `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_SEARCH_QUERY`, `PORT=8030` values
+Setup : `GITHUB_OWNER` (your GitHub organization) and optionally `GITHUB_DEFAULT_ASSIGNEE` and `PORT=8030`.
+
+The app searches every repo in the organization (default query: `org:<owner> is:open is:pr`). You can narrow it in the search box, for example by adding `repo:<owner>/<repo>`.
 
 Command to run it:
 
@@ -31,10 +33,27 @@ node server.js
 
 The page shows a grid of up to 6 people: you and up to 5 colleagues (pick them in the **Colleagues** dropdown). It uses 3 columns and 2 rows and fills the screen, so you don't have to scroll the page.
 
-- **Your cell** is always first (top-left), with a blue border and a **YOU** label. It shows the person picked in the **You** dropdown.
+- **Each person's cell** shows the open PRs they created *or* are assigned to.
+- **Each PR card** shows its status through its icon color, plus a dashed border for drafts and a yellow one for PRs in the merge queue. Its title takes up to two lines, followed by when it was marked ready for review (`yesterday at 14:40`), the unread-mention bubble and the review status. Hover a card for its branch.
+- **Your cell** is always first (top-left), with a blue border and a **YOU** label. It shows the person picked in the **You** dropdown. With nobody picked, it shows the 100 most recent PRs that match the search.
 - **Each cell's header** counts that person's open PRs and how many are approved, waiting for review, have changes requested, are drafts or are in the merge queue.
-- **A long tree** scrolls inside its own cell. Hover a PR card to see its full title and branch.
+- **A long tree** scrolls inside its own cell.
 - **On narrower windows** (under 1100px), the grid switches to 2 columns and the page scrolls.
+- **PRs from several repos** are grouped by repo: each trunk is labelled like `my-repo · main`.
+
+The grid loads with a single request to GitHub. The bell loads alongside it, in its own request.
+
+## Review requests (🔔)
+
+The bell at the right of the header lists open PRs where a review is requested from you or from one of your GitHub teams, across the organization. PRs created by or assigned to you or a colleague in the grid are left out, since you already see them there.
+
+- PRs are grouped by who the review was asked from: **Requested from you** first, then one section per team, titled with the team's name. A PR requested from two teams appears in both sections.
+- Inside each section, PRs are grouped by author and repo (`by @alice · my-repo`).
+- Draft PRs are hidden until they're marked ready. The newest ready PRs are listed first.
+- The bell loads separately from the grid, so your cells show first. A spinner on the bell means it's still loading. A red **!** means it failed; hover it to see the error.
+- When a teammate reviews a PR, GitHub removes the team's review request. The bell remembers the PRs it has shown, so the PR stays listed with its new review status (for example ✅ approved) until it's merged or closed.
+- Click ✕ to hide a PR from the list.
+- The bell remembers PRs in your browser, so it only knows about PRs it has seen since you first opened this version.
 
 ## Share a tree on Slack
 

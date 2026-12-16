@@ -68,18 +68,48 @@ function mentionBadgeSvg() {
   `;
 }
 
+// "just now", "5 min ago", "3 hours ago" (same day), "yesterday at 14:40",
+// "4 days ago", then a plain date past a month.
+function formatWhen(iso) {
+  const date = new Date(iso);
+  const now = new Date();
+  const minutes = Math.floor((now - date) / 60000);
+  const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / 86400000);
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  if (days === 0) {
+    const hours = Math.floor(minutes / 60);
+    return `${hours} hour${hours === 1 ? '' : 's'} ago`;
+  }
+  if (days === 1) return `yesterday at ${time}`;
+  if (days < 30) return `${days} days ago`;
+  return date.toLocaleDateString([], {
+    day: 'numeric',
+    month: 'short',
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
+  });
+}
+
+// Two-line card: icon | title (up to 2 lines) | ready time | mention | review.
+// The open/draft/queued status shows through the icon and border color.
+// Drafts get no ready time, since they aren't ready yet.
 function renderPrCard(pr) {
+  const tooltip = `${pr.title} #${pr.number}\n${pr.headRefName}\n${STATUS_LABEL[pr.status] || pr.status}`;
+  const when =
+    pr.status !== 'draft' && pr.readyAt
+      ? `<span class="pr-when" title="Ready for review since ${escapeAttr(new Date(pr.readyAt).toLocaleString())}">${escapeHtml(formatWhen(pr.readyAt))}</span>`
+      : '<span class="pr-when"></span>';
   return `
-    <a class="pr-card" href="${escapeAttr(pr.url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(`${pr.title} #${pr.number}\n${pr.headRefName}`)}">
+    <a class="pr-card ${pr.status}" href="${escapeAttr(pr.url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(tooltip)}">
       ${prIconSvg(pr.status)}
-      <span class="pr-main">
-        <span class="pr-title-row">
-          <span class="pr-title">${escapeHtml(pr.title)} <span class="pr-number">#${pr.number}</span></span>
-          ${isMentioned(pr) ? mentionBadgeSvg() : ''}
-          ${reviewIconSvg(pr.reviewDecision)}
-          <span class="pr-badge ${pr.status}">${STATUS_LABEL[pr.status] || pr.status}</span>
-        </span>
-        <span class="pr-branch">${escapeHtml(pr.headRefName)}</span>
+      <span class="pr-title">${escapeHtml(pr.title)} <span class="pr-number">#${pr.number}</span></span>
+      ${when}
+      <span class="pr-badges">
+        ${isMentioned(pr) ? mentionBadgeSvg() : ''}
+        ${reviewIconSvg(pr.reviewDecision)}
       </span>
     </a>
   `;
@@ -293,10 +323,20 @@ const colleaguesList = document.getElementById('colleagues-list');
 const colleaguesRoot = document.getElementById('colleagues-root');
 const copyMineBtn = document.getElementById('copy-mine-btn');
 const myCountsEl = document.getElementById('my-counts');
+const bellPicker = document.getElementById('bell-picker');
+const bellCountEl = document.getElementById('bell-count');
+const bellListEl = document.getElementById('bell-list');
+const bellButtonEl = document.getElementById('bell-button');
 
 const LS_QUERY_KEY = 'pr-tree.query';
 const LS_ASSIGNEE_KEY = 'pr-tree.assignee';
 const LS_COLLEAGUES_KEY = 'pr-tree.colleagues';
+// Bell PRs seen so far, { [prId]: { teams: [slug], teamNames: { slug: name }, me: bool } }. GitHub clears a
+// team's review request as soon as a teammate reviews, so the server refetches
+// these by id to keep them listed (with their new review state) until merged.
+const LS_BELL_SEEN_KEY = 'pr-tree.bell.seen';
+const LS_BELL_DISMISSED_KEY = 'pr-tree.bell.dismissed';
+const MAX_BELL_DISMISSED = 300;
 const MAX_COLLEAGUES = 5;
 
 let allMembers = [];
@@ -306,6 +346,12 @@ let selectedColleagues = [];
 // Last successfully loaded forests, kept around for the "Copy for Slack" buttons.
 let myForest = null;
 const colleagueForests = new Map();
+
+let bellSeen = {};
+let bellDismissed = [];
+let bellItems = [];
+let gridSeq = 0;
+let bellSeq = 0;
 
 function updateAssigneeSummary() {
   assigneeSummary.textContent = selectedAssignee || 'Anyone';
@@ -372,7 +418,7 @@ function toggleColleague(login) {
   }
   renderColleagueOptions(colleaguesSearch.value);
   persistState();
-  loadColleagues();
+  load();
 }
 
 function renderColleagueOptions(filterText = '') {
@@ -439,42 +485,6 @@ async function loadMentions() {
   }
 }
 
-async function load() {
-  statusEl.textContent = 'Loading…';
-  statusEl.classList.remove('error');
-  statusEl.style.display = 'block';
-  treeRootEl.innerHTML = '';
-  metaEl.textContent = '';
-  myForest = null;
-  copyMineBtn.disabled = true;
-  myCountsEl.innerHTML = '';
-
-  const params = new URLSearchParams({
-    q: queryInput.value.trim(),
-    assignee: selectedAssignee,
-  });
-
-  try {
-    const res = await fetch(`/api/prs?${params.toString()}`);
-    const data = await res.json();
-
-    if (!res.ok) {
-      throw new Error(data.error || 'Failed to load pull requests.');
-    }
-
-    metaEl.textContent = `Updated ${new Date(data.generatedAt).toLocaleTimeString()}`;
-    treeRootEl.innerHTML = renderForest(data.forest);
-    statusEl.style.display = 'none';
-    myForest = data.forest;
-    myCountsEl.innerHTML = renderCounts(data.forest);
-    copyMineBtn.disabled = false;
-  } catch (err) {
-    statusEl.textContent = err.message;
-    statusEl.classList.add('error');
-    statusEl.style.display = 'block';
-  }
-}
-
 function renderColleaguesSkeleton() {
   colleagueForests.clear();
   if (!selectedColleagues.length) {
@@ -505,38 +515,256 @@ function renderColleaguesSkeleton() {
     .join('');
 }
 
-async function loadColleagues() {
+function showCellError(statusNode, message) {
+  statusNode.textContent = message;
+  statusNode.classList.add('error');
+  statusNode.style.display = 'block';
+}
+
+function requestBody() {
+  return JSON.stringify({
+    q: queryInput.value.trim(),
+    me: selectedAssignee,
+    colleagues: selectedColleagues,
+    remembered: Object.keys(bellSeen),
+  });
+}
+
+async function postJson(url) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: requestBody(),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Request failed.');
+  return data;
+}
+
+// The grid and the bell load in parallel: the grid shows as soon as its own
+// request is back, the bell keeps a spinner until its slower search is done.
+function load() {
+  loadGrid();
+  loadBell();
+}
+
+async function loadGrid() {
+  const seq = ++gridSeq;
+
+  statusEl.textContent = 'Loading…';
+  statusEl.classList.remove('error');
+  statusEl.style.display = 'block';
+  treeRootEl.innerHTML = '';
+  metaEl.textContent = '';
+  myForest = null;
+  copyMineBtn.disabled = true;
+  myCountsEl.innerHTML = '';
   renderColleaguesSkeleton();
-  if (!selectedColleagues.length) return;
 
-  const query = queryInput.value.trim();
+  try {
+    const data = await postJson('/api/grid');
+    if (seq !== gridSeq) return; // a newer load started meanwhile
 
-  await Promise.all(
-    selectedColleagues.map(async (login) => {
+    metaEl.textContent = `Updated ${new Date(data.generatedAt).toLocaleTimeString()}`;
+
+    myForest = selectedAssignee ? data.forests[selectedAssignee] || [] : data.anyoneForest || [];
+    const truncated =
+      !selectedAssignee && data.anyoneTotal > 100
+        ? `<p class="status truncated-note">Showing the 100 most recent of ${data.anyoneTotal} PRs. Pick someone in “You” or narrow the search query.</p>`
+        : '';
+    treeRootEl.innerHTML = truncated + renderForest(myForest);
+    statusEl.style.display = 'none';
+    myCountsEl.innerHTML = renderCounts(myForest);
+    copyMineBtn.disabled = false;
+
+    selectedColleagues.forEach((login) => {
       const section = colleaguesRoot.querySelector(`.colleague-section[data-login="${CSS.escape(login)}"]`);
       if (!section) return;
-      const statusEl2 = section.querySelector('.colleague-status');
-      const treeEl2 = section.querySelector('.colleague-tree');
+      const forest = data.forests[login] || [];
+      section.querySelector('.colleague-tree').innerHTML = renderForest(forest);
+      section.querySelector('.colleague-status').style.display = 'none';
+      section.querySelector('.status-counts').innerHTML = renderCounts(forest);
+      section.querySelector('.copy-slack-btn').disabled = false;
+      colleagueForests.set(login, forest);
+    });
+  } catch (err) {
+    if (seq !== gridSeq) return;
+    showCellError(statusEl, err.message);
+    colleaguesRoot.querySelectorAll('.colleague-status').forEach((el) => showCellError(el, err.message));
+  }
+}
 
-      const params = new URLSearchParams({ q: query, assignee: login });
+function setBellState(state, message = '') {
+  bellButtonEl.classList.toggle('loading', state === 'loading');
+  bellButtonEl.classList.toggle('error', state === 'error');
+  bellButtonEl.title =
+    state === 'loading'
+      ? 'Loading review requests…'
+      : state === 'error'
+        ? `Could not load review requests: ${message}`
+        : 'Review requests for you and your teams, outside your grid';
+}
 
-      try {
-        const res = await fetch(`/api/prs?${params.toString()}`);
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to load pull requests.');
-        treeEl2.innerHTML = renderForest(data.forest);
-        statusEl2.style.display = 'none';
-        colleagueForests.set(login, data.forest);
-        section.querySelector('.status-counts').innerHTML = renderCounts(data.forest);
-        section.querySelector('.copy-slack-btn').disabled = false;
-      } catch (err) {
-        statusEl2.textContent = err.message;
-        statusEl2.classList.add('error');
-        statusEl2.style.display = 'block';
-      }
-    })
+async function loadBell() {
+  const seq = ++bellSeq;
+  setBellState('loading');
+  bellListEl.innerHTML = '<p class="status bell-empty">Loading review requests…</p>';
+
+  try {
+    const data = await postJson('/api/bell');
+    if (seq !== bellSeq) return;
+    updateBell(data.bell, data.gone);
+    setBellState('ok');
+  } catch (err) {
+    if (seq !== bellSeq) return;
+    setBellState('error', err.message);
+    bellCountEl.hidden = true;
+    bellListEl.innerHTML = `<p class="status error">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bell: PRs where my review, or one of my teams', is requested, minus PRs
+// already in the grid.
+// ---------------------------------------------------------------------------
+
+function loadBellState() {
+  try {
+    const seen = JSON.parse(localStorage.getItem(LS_BELL_SEEN_KEY) || '{}');
+    bellSeen = seen && typeof seen === 'object' && !Array.isArray(seen) ? seen : {};
+  } catch {
+    bellSeen = {};
+  }
+  try {
+    const dismissed = JSON.parse(localStorage.getItem(LS_BELL_DISMISSED_KEY) || '[]');
+    bellDismissed = Array.isArray(dismissed) ? dismissed.filter((v) => typeof v === 'string') : [];
+  } catch {
+    bellDismissed = [];
+  }
+}
+
+function saveBellState() {
+  localStorage.setItem(LS_BELL_SEEN_KEY, JSON.stringify(bellSeen));
+  localStorage.setItem(LS_BELL_DISMISSED_KEY, JSON.stringify(bellDismissed.slice(-MAX_BELL_DISMISSED)));
+}
+
+function updateBell(prs, gone) {
+  gone.forEach((id) => {
+    delete bellSeen[id];
+  });
+  const goneSet = new Set(gone);
+  bellDismissed = bellDismissed.filter((id) => !goneSet.has(id));
+
+  // Remember who the review was asked from: once a teammate reviews, GitHub
+  // drops the team request, but the row should still say which team it was.
+  prs.forEach((pr) => {
+    const prev = bellSeen[pr.id] || {};
+    bellSeen[pr.id] = {
+      teams: [...new Set([...(prev.teams || []), ...pr.requestedTeams])],
+      teamNames: { ...(prev.teamNames || {}), ...(pr.teamNames || {}) },
+      me: Boolean(prev.me || pr.requestedFromMe),
+    };
+  });
+  saveBellState();
+
+  const dismissed = new Set(bellDismissed);
+  bellItems = prs.filter((pr) => !dismissed.has(pr.id));
+  renderBell();
+}
+
+const BELL_ME = '\u0000me';
+const BELL_OTHER = '\u0000other';
+
+// Bell rows are grouped by who the review was asked from (you, then each team
+// by name), then by author and repo. A PR requested from two teams shows up
+// under both.
+function groupBellItems(items) {
+  const groups = new Map();
+  const add = (key, title, pr) => {
+    if (!groups.has(key)) groups.set(key, { key, title, items: [] });
+    groups.get(key).items.push(pr);
+  };
+
+  items.forEach((pr) => {
+    const seen = bellSeen[pr.id] || {};
+    const teams = seen.teams || [];
+    if (seen.me) add(BELL_ME, 'Requested from you', pr);
+    teams.forEach((slug) => add(slug, (seen.teamNames || {})[slug] || slug, pr));
+    if (!seen.me && !teams.length) add(BELL_OTHER, 'Other', pr);
+  });
+
+  const rank = (g) => (g.key === BELL_ME ? 0 : g.key === BELL_OTHER ? 2 : 1);
+  return [...groups.values()].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+}
+
+function groupByAuthorAndRepo(items) {
+  const groups = new Map();
+  items.forEach((pr) => {
+    const key = `${pr.author || ''}\u0000${pr.repo}`;
+    if (!groups.has(key)) groups.set(key, { author: pr.author, repo: pr.repo, items: [] });
+    groups.get(key).items.push(pr);
+  });
+  return [...groups.values()].sort(
+    (a, b) => (a.author || '').localeCompare(b.author || '') || a.repo.localeCompare(b.repo)
   );
 }
+
+function renderBell() {
+  bellCountEl.textContent = bellItems.length ? String(bellItems.length) : '';
+  bellCountEl.hidden = !bellItems.length;
+
+  if (!bellItems.length) {
+    bellListEl.innerHTML = '<p class="status bell-empty">No review requests outside your grid 🎉</p>';
+    return;
+  }
+
+  bellListEl.innerHTML = groupBellItems(bellItems)
+    .map(
+      (team) => `
+        <section class="bell-team">
+          <h3 class="bell-team-title">
+            ${escapeHtml(team.title)}
+            <span class="bell-team-count">${team.items.length}</span>
+          </h3>
+          ${groupByAuthorAndRepo(team.items)
+            .map(
+              (group) => `
+                <div class="bell-author-group">
+                  <div class="bell-author">${escapeHtml(
+                    [group.author ? `by @${group.author}` : null, group.repo.split('/').pop()]
+                      .filter(Boolean)
+                      .join(' · ')
+                  )}</div>
+                  ${group.items
+                    .map(
+                      (pr) => `
+                        <div class="bell-item" data-id="${escapeAttr(pr.id)}">
+                          ${renderPrCard(pr)}
+                          <button class="bell-dismiss" type="button" title="Hide this PR from the list">✕</button>
+                        </div>
+                      `
+                    )
+                    .join('')}
+                </div>
+              `
+            )
+            .join('')}
+        </section>
+      `
+    )
+    .join('');
+}
+
+bellListEl.addEventListener('click', (e) => {
+  const button = e.target.closest('.bell-dismiss');
+  if (!button) return;
+  const id = button.closest('.bell-item')?.dataset.id;
+  if (!id) return;
+  bellDismissed.push(id);
+  saveBellState();
+  bellItems = bellItems.filter((pr) => pr.id !== id);
+  renderBell();
+});
 
 document.addEventListener('click', (e) => {
   if (assigneePicker.open && !assigneePicker.contains(e.target)) {
@@ -544,6 +772,9 @@ document.addEventListener('click', (e) => {
   }
   if (colleaguesPicker.open && !colleaguesPicker.contains(e.target)) {
     colleaguesPicker.open = false;
+  }
+  if (bellPicker.open && !bellPicker.contains(e.target)) {
+    bellPicker.open = false;
   }
 });
 
@@ -588,7 +819,6 @@ refreshBtn.addEventListener('click', async () => {
   persistState();
   await loadMentions();
   load();
-  loadColleagues();
 });
 
 queryInput.addEventListener('keydown', async (e) => {
@@ -596,7 +826,6 @@ queryInput.addEventListener('keydown', async (e) => {
     persistState();
     await loadMentions();
     load();
-    loadColleagues();
   }
 });
 
@@ -618,9 +847,14 @@ async function init() {
   try {
     const res = await fetch('/api/config');
     const config = await res.json();
-    // Older stored queries predate baking `repo:` scoping into the editable
-    // field — without it, the search would silently run across all of GitHub.
-    if (!queryInput.value || !queryInput.value.includes('repo:')) {
+    // Without `org:` or `repo:` scoping the search would silently run across
+    // all of GitHub. The old repo-only default is upgraded to the org-wide one.
+    const q = queryInput.value;
+    if (
+      !q ||
+      (!q.includes('org:') && !q.includes('repo:')) ||
+      (config.legacyDefaultQuery && q.trim() === config.legacyDefaultQuery)
+    ) {
       queryInput.value = config.defaultQuery;
     }
     // Only apply the .env default assignee if the user has never picked one
@@ -633,11 +867,12 @@ async function init() {
     // below will surface a clearer error.
   }
 
+  loadBellState();
   updateAssigneeSummary();
   updateColleaguesSummary();
   await loadOrgMembers();
   await loadMentions();
-  await Promise.all([load(), loadColleagues()]);
+  await load();
 }
 
 init();
