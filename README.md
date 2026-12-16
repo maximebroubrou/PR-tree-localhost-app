@@ -27,9 +27,18 @@ node server.js
 ```
 (or npm start) then open http://localhost:8030
 
+## Your team at a glance
+
+The page shows a grid of up to 6 people: you and up to 5 colleagues (pick them in the **Colleagues** dropdown). It uses 3 columns and 2 rows and fills the screen, so you don't have to scroll the page.
+
+- **Your cell** is always first (top-left), with a blue border and a **YOU** label. It shows the person picked in the **You** dropdown.
+- **Each cell's header** counts that person's open PRs and how many are approved, waiting for review, have changes requested, are drafts or are in the merge queue.
+- **A long tree** scrolls inside its own cell. Hover a PR card to see its full title and branch.
+- **On narrower windows** (under 1100px), the grid switches to 2 columns and the page scrolls.
+
 ## Share a tree on Slack
 
-Each person's tree (yours and each colleague's) has a **📋 Copy for Slack** button. It copies the tree as text, with each PR written as `[PR Title](link)`:
+Each person's cell (yours and each colleague's) has a **📋 Copy** button. It copies the tree as text, with each PR written as `[PR Title](link)`:
 
 ```
 🌳 PR tree · @someone

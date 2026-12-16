@@ -70,7 +70,7 @@ function mentionBadgeSvg() {
 
 function renderPrCard(pr) {
   return `
-    <a class="pr-card" href="${escapeAttr(pr.url)}" target="_blank" rel="noopener noreferrer">
+    <a class="pr-card" href="${escapeAttr(pr.url)}" target="_blank" rel="noopener noreferrer" title="${escapeAttr(`${pr.title} #${pr.number}\n${pr.headRefName}`)}">
       ${prIconSvg(pr.status)}
       <span class="pr-main">
         <span class="pr-title-row">
@@ -109,6 +109,40 @@ function renderForest(forest) {
       `
     )
     .join('');
+}
+
+// Per-person summary shown in each grid cell's header, so a person's state is
+// readable even when their tree is taller than the cell.
+const COUNT_ORDER = [
+  ['review', 'approved'],
+  ['review', 'review_required'],
+  ['review', 'changes_requested'],
+  ['status', 'draft'],
+  ['status', 'queued'],
+];
+
+function countForest(forest) {
+  const counts = { total: 0, status: {}, review: {} };
+  const visit = (pr) => {
+    counts.total += 1;
+    counts.status[pr.status] = (counts.status[pr.status] || 0) + 1;
+    if (pr.reviewDecision) {
+      counts.review[pr.reviewDecision] = (counts.review[pr.reviewDecision] || 0) + 1;
+    }
+    (pr.children || []).forEach(visit);
+  };
+  (forest || []).forEach((group) => group.roots.forEach(visit));
+  return counts;
+}
+
+function renderCounts(forest) {
+  const counts = countForest(forest);
+  const chips = COUNT_ORDER.filter(([kind, key]) => counts[kind][key]).map(([kind, key]) => {
+    const icon = kind === 'review' ? reviewIconSvg(key) : prIconSvg(key);
+    const label = kind === 'review' ? REVIEW_LABEL[key] : STATUS_LABEL[key];
+    return `<span class="count-chip" title="${escapeAttr(label)}">${icon}${counts[kind][key]}</span>`;
+  });
+  return `<span class="count-total" title="Open PRs">${counts.total} PR${counts.total === 1 ? '' : 's'}</span>${chips.join('')}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -258,11 +292,12 @@ const colleaguesSearch = document.getElementById('colleagues-search');
 const colleaguesList = document.getElementById('colleagues-list');
 const colleaguesRoot = document.getElementById('colleagues-root');
 const copyMineBtn = document.getElementById('copy-mine-btn');
+const myCountsEl = document.getElementById('my-counts');
 
 const LS_QUERY_KEY = 'pr-tree.query';
 const LS_ASSIGNEE_KEY = 'pr-tree.assignee';
 const LS_COLLEAGUES_KEY = 'pr-tree.colleagues';
-const MAX_COLLEAGUES = 4;
+const MAX_COLLEAGUES = 5;
 
 let allMembers = [];
 let selectedAssignee = '';
@@ -412,6 +447,7 @@ async function load() {
   metaEl.textContent = '';
   myForest = null;
   copyMineBtn.disabled = true;
+  myCountsEl.innerHTML = '';
 
   const params = new URLSearchParams({
     q: queryInput.value.trim(),
@@ -430,6 +466,7 @@ async function load() {
     treeRootEl.innerHTML = renderForest(data.forest);
     statusEl.style.display = 'none';
     myForest = data.forest;
+    myCountsEl.innerHTML = renderCounts(data.forest);
     copyMineBtn.disabled = false;
   } catch (err) {
     statusEl.textContent = err.message;
@@ -441,22 +478,27 @@ async function load() {
 function renderColleaguesSkeleton() {
   colleagueForests.clear();
   if (!selectedColleagues.length) {
-    colleaguesRoot.innerHTML = '<p class="status">Select up to 4 colleagues to see their PRs.</p>';
+    colleaguesRoot.innerHTML = `<p class="status grid-hint">Select up to ${MAX_COLLEAGUES} colleagues to see their PRs.</p>`;
     return;
   }
 
   colleaguesRoot.innerHTML = selectedColleagues
     .map(
       (login) => `
-        <section class="colleague-section" data-login="${escapeAttr(login)}">
-          <div class="header-row">
-            <div class="colleague-header">@${escapeHtml(login)}</div>
+        <section class="person-cell colleague-section" data-login="${escapeAttr(login)}">
+          <div class="cell-header">
+            <div class="cell-title">
+              <span class="person-name">@${escapeHtml(login)}</span>
+            </div>
+            <span class="status-counts"></span>
             <button class="copy-slack-btn" type="button" disabled title="Copy this tree as a Slack message">
-              📋 Copy for Slack
+              📋 Copy
             </button>
           </div>
-          <p class="status colleague-status">Loading…</p>
-          <div class="colleague-tree"></div>
+          <div class="cell-body">
+            <p class="status colleague-status">Loading…</p>
+            <div class="colleague-tree"></div>
+          </div>
         </section>
       `
     )
@@ -485,6 +527,7 @@ async function loadColleagues() {
         treeEl2.innerHTML = renderForest(data.forest);
         statusEl2.style.display = 'none';
         colleagueForests.set(login, data.forest);
+        section.querySelector('.status-counts').innerHTML = renderCounts(data.forest);
         section.querySelector('.copy-slack-btn').disabled = false;
       } catch (err) {
         statusEl2.textContent = err.message;
